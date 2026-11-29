@@ -1,71 +1,106 @@
 param(
-    [Parameter(Mandatory)][string]$Node1,
-    [Parameter(Mandatory=$false)][string]$Node2 = "",
+    [ValidateSet("scenario-1-none", "scenario-2-resources", "scenario-3-policies",
+        "scenario-3a-spread", "scenario-3b-plus-anti-affinity", "scenario-3c-plus-affinity",
+        "scenario-3d-plus-taint", "single-node")]
+    [string]$Scenario = "scenario-3-policies",
     [string]$Image,
     [string[]]$Workers,
     [string]$RegistryUser,
-    [string]$RegistryToken
+    [string]$RegistryToken,
+    [hashtable]$ReplicaCounts = @{},
+    [string]$KubeConfig = $env:KUBECONFIG
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
+$kubectl = (Get-Command kubectl -ErrorAction Stop).Source
+$appDeployments = @("api", "validate", "clean", "dedupe", "stats", "anomaly", "sort", "report", "join")
+$stageDeployments = @("validate", "clean", "dedupe", "stats", "anomaly", "sort", "report", "join")
 
-# FORCED CONFIG PATH - Change this if your k3s.yaml is elsewhere
-$KubeConfig = "/etc/rancher/k3s/k3s.yaml"
-
-function Run($cmd) { 
-    # Inject --kubeconfig into every kubectl command
-    if ($cmd -like "kubectl*") {
-        $cmd = $cmd.Replace("kubectl ", "kubectl --kubeconfig=$KubeConfig ")
-    }
-    Write-Host ">> $cmd" -ForegroundColor Cyan
-    Invoke-Expression $cmd
-    if ($LASTEXITCODE) { throw "failed: $cmd" } 
+if (-not $KubeConfig) { $KubeConfig = Join-Path $env:USERPROFILE ".kube\config" }
+$kubectlArgs = @("--kubeconfig=$KubeConfig")
+function Invoke-Kubectl([string[]]$Arguments) {
+    & $kubectl @kubectlArgs @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "kubectl failed ($LASTEXITCODE): $($Arguments -join ' ')" }
 }
 
+$sha = (& git -C $root rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $sha -notmatch '^[0-9a-f]{40}$') { throw "Could not resolve a full commit SHA" }
 if (-not $Image) {
-    if (-not $Workers) { throw "Provide -Image <registry image> or -Workers <ssh targets>" }
-    $Image = "dbp-platform:1.0"
-    Run "docker build -t $Image `"$root\app`""
-    $tar = Join-Path $env:TEMP "dbp-platform.tar"
-    Run "docker save -o `"$tar`" $Image"
-    foreach ($w in $Workers) {
-        Run "scp `"$tar`" ${w}:/tmp/dbp-platform.tar"
-        Run "ssh $w `"sudo k3s ctr images import /tmp/dbp-platform.tar && rm /tmp/dbp-platform.tar`""
+    if ($Workers) {
+        $Image = "dbp-platform:$sha"
+    } else {
+        $remote = (& git -C $root remote get-url origin).Trim()
+        if ($LASTEXITCODE -ne 0 -or $remote -notmatch 'github\.com[:/](?<repo>[^\s]+?)(?:\.git)?$') {
+            throw "Provide -Image <registry>/dbp-platform:<commit-sha>; could not derive a GHCR image from origin."
+        }
+        $repoPath = $Matches.repo.ToLowerInvariant()
+        $Image = "ghcr.io/$repoPath/dbp-platform:$sha"
+    }
+}
+if ($Image -notmatch ':[0-9a-f]{40}$') { throw "Image must end in the full commit SHA tag: $Image" }
+
+if ($Workers) {
+    & docker build -t $Image (Join-Path $root "app")
+    if ($LASTEXITCODE -ne 0) { throw "docker build failed" }
+    $tar = Join-Path $env:TEMP "dbp-platform-$sha.tar"
+    & docker save -o $tar $Image
+    if ($LASTEXITCODE -ne 0) { throw "docker save failed" }
+    foreach ($worker in $Workers) {
+        & scp $tar "${worker}:/tmp/dbp-platform-$sha.tar"
+        if ($LASTEXITCODE -ne 0) { throw "scp failed for $worker" }
+        & ssh $worker "sudo k3s ctr images import /tmp/dbp-platform-$sha.tar && rm /tmp/dbp-platform-$sha.tar"
+        if ($LASTEXITCODE -ne 0) { throw "image import failed for $worker" }
     }
 }
 
-Run "kubectl label node $Node1 dbp/worker=true --overwrite"
-if ($Node2) {
-    Run "kubectl label node $Node2 dbp/worker=true --overwrite"
-}
-Run "kubectl label node $Node1 dbp/db=true --overwrite"
-Run "kubectl apply -f `"$root\k8s\00-namespace-config.yaml`""
-
-# Handle secrets separately because they use a direct call
-$secretCheck = "kubectl --kubeconfig=$KubeConfig -n dbp get secret postgres-credentials"
-Invoke-Expression $secretCheck *> $null
-if ($LASTEXITCODE) {
+# Namespace and credentials are applied first so fresh deployments and repeats work.
+Invoke-Kubectl @("apply", "-f", (Join-Path $root "k8s/base/namespace.yaml"))
+$secretArgs = @("-n", "dbp", "get", "secret", "postgres-credentials")
+& $kubectl @kubectlArgs @secretArgs *> $null
+if ($LASTEXITCODE -ne 0) {
     $bytes = New-Object byte[] 24
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-    $pw = [Convert]::ToBase64String($bytes) -replace "[^A-Za-z0-9]", "x"
-    Run "kubectl -n dbp create secret generic postgres-credentials --from-literal=POSTGRES_DB=dbp --from-literal=POSTGRES_USER=dbp --from-literal=POSTGRES_PASSWORD=$pw"
+    $password = [Convert]::ToBase64String($bytes) -replace "[^A-Za-z0-9]", "x"
+    Invoke-Kubectl @("-n", "dbp", "create", "secret", "generic", "postgres-credentials",
+        "--from-literal=POSTGRES_DB=dbp", "--from-literal=POSTGRES_USER=dbp",
+        "--from-literal=POSTGRES_PASSWORD=$password")
 }
 
 if ($RegistryUser) {
-    Run "kubectl -n dbp delete secret regcred --ignore-not-found"
-    Run "kubectl -n dbp create secret docker-registry regcred --docker-server=ghcr.io --docker-username=$RegistryUser --docker-password=$RegistryToken"
+    if (-not $RegistryToken) { throw "-RegistryToken is required with -RegistryUser" }
+    $registryYaml = & $kubectl @kubectlArgs -n dbp create secret docker-registry regcred `
+        --docker-server=ghcr.io "--docker-username=$RegistryUser" "--docker-password=$RegistryToken" `
+        --dry-run=client -o yaml
+    if ($LASTEXITCODE -ne 0) { throw "could not prepare regcred" }
+    $registryYaml | & $kubectl @kubectlArgs apply -f -
+    if ($LASTEXITCODE -ne 0) { throw "could not apply regcred" }
 }
 
-Run "kubectl apply -f `"$root\k8s`""
-Run "kubectl -n dbp set image deployment/api api=$Image"
-Run "kubectl -n dbp set image deployment/worker worker=$Image"
+$overlay = Join-Path $root "k8s/overlays/$Scenario"
+$manifest = & $kubectl @kubectlArgs kustomize $overlay
+if ($LASTEXITCODE -ne 0) { throw "Could not build overlay $Scenario" }
+$manifest = $manifest -replace 'dbp-platform:SHA', $Image
+$manifest | & $kubectl @kubectlArgs apply -f -
+if ($LASTEXITCODE -ne 0) { throw "could not apply overlay $Scenario" }
+
 if ($RegistryUser) {
-    $patch = Join-Path $env:TEMP "dbp-pullsecret.json"
-    '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"regcred"}]}}}}' | Set-Content -Encoding ascii $patch
-    foreach ($d in "api", "worker") { Run "kubectl -n dbp patch deployment $d --patch-file `"$patch`"" }
+    $patch = '{"spec":{"template":{"spec":{"imagePullSecrets":[{"name":"regcred"}]}}}}'
+    foreach ($deployment in $appDeployments) {
+        Invoke-Kubectl @("-n", "dbp", "patch", "deployment", $deployment, "--type=merge", "-p", $patch)
+    }
 }
-Run "kubectl -n dbp rollout status statefulset/postgres --timeout=300s"
-Run "kubectl -n dbp rollout status deployment/api --timeout=300s"
-Run "kubectl -n dbp rollout status deployment/worker --timeout=300s"
-Run "kubectl -n dbp get pods -o wide"
-Write-Host "`nOpen http://<node-ip-or-tailscale-ip>:30080" -ForegroundColor Green
+
+foreach ($name in $ReplicaCounts.Keys) {
+    if ($name -notin $stageDeployments) { throw "Unknown stage deployment in ReplicaCounts: $name" }
+    $replicas = [int]$ReplicaCounts[$name]
+    if ($replicas -lt 0) { throw "Replica count for $name cannot be negative" }
+    Invoke-Kubectl @("-n", "dbp", "scale", "deployment/$name", "--replicas=$replicas")
+}
+
+Invoke-Kubectl @("-n", "dbp", "rollout", "status", "statefulset/postgres", "--timeout=300s")
+foreach ($deployment in @("api", "redis") + $stageDeployments) {
+    Invoke-Kubectl @("-n", "dbp", "rollout", "status", "deployment/$deployment", "--timeout=300s")
+}
+Invoke-Kubectl @("-n", "dbp", "get", "pods", "-o", "wide", "--show-labels")
+Write-Host "`nScenario $Scenario deployed with $Image" -ForegroundColor Green
+Write-Host "Open http://<node-ip-or-tailscale-ip>:30080" -ForegroundColor Green

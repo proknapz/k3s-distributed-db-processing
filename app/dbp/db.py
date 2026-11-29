@@ -15,9 +15,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     id          SERIAL PRIMARY KEY,
     type        TEXT NOT NULL,
     params      JSONB NOT NULL DEFAULT '{}',
-    status      TEXT NOT NULL DEFAULT 'queued',   -- queued | running | done | failed
+    status      TEXT NOT NULL DEFAULT 'queued',   -- queued | running | completed | failed
     result      JSONB,
     error       TEXT,
+    failing_stage TEXT,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     started_at  TIMESTAMPTZ,
     finished_at TIMESTAMPTZ
@@ -26,6 +27,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS tasks (
     id          BIGSERIAL PRIMARY KEY,
     job_id      INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    stage       TEXT NOT NULL DEFAULT 'legacy',
+    kind        TEXT NOT NULL DEFAULT 'partition', -- partition | reduce
     idx         INTEGER NOT NULL,
     payload     JSONB NOT NULL,
     status      TEXT NOT NULL DEFAULT 'pending',  -- pending | running | done | failed
@@ -40,6 +43,45 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS tasks_pending_idx ON tasks (id) WHERE status = 'pending';
 CREATE INDEX IF NOT EXISTS tasks_job_idx ON tasks (job_id);
+
+-- One row per job and pipeline stage. depends_on is persisted per job so claim
+-- eligibility is enforced in PostgreSQL even when workers race or restart.
+CREATE TABLE IF NOT EXISTS stage_runs (
+    job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    stage        TEXT NOT NULL,
+    depends_on   TEXT[] NOT NULL DEFAULT '{}',
+    status       TEXT NOT NULL DEFAULT 'queued', -- queued | running | completed | failed
+    started_at   TIMESTAMPTZ,
+    finished_at  TIMESTAMPTZ,
+    error        TEXT,
+    PRIMARY KEY (job_id, stage)
+);
+CREATE INDEX IF NOT EXISTS stage_runs_job_idx ON stage_runs (job_id, status);
+
+-- Inspectable, stage-owned output. Deterministic (job, stage, key) keys make
+-- retried writes idempotent; writers replace a stage's output transactionally.
+CREATE TABLE IF NOT EXISTS stage_outputs (
+    job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    stage        TEXT NOT NULL,
+    output_key   TEXT NOT NULL,
+    partition_idx INTEGER,
+    data         JSONB NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (job_id, stage, output_key)
+);
+
+-- Materialized rows owned by data-preparation stages. source_id is retained so
+-- each partition can be safely replaced on retry and audited by input record.
+CREATE TABLE IF NOT EXISTS stage_records (
+    job_id       INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    stage        TEXT NOT NULL,
+    source_id    BIGINT NOT NULL,
+    category     TEXT NOT NULL,
+    key          TEXT NOT NULL,
+    value        DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (job_id, stage, source_id)
+);
+CREATE INDEX IF NOT EXISTS stage_records_lookup_idx ON stage_records (job_id, stage, source_id);
 """
 
 
@@ -74,5 +116,11 @@ def init_schema():
             # Serialises schema creation when several pods start at once.
             cur.execute("SELECT pg_advisory_xact_lock(424242)")
             cur.execute(SCHEMA)
+            # CREATE TABLE IF NOT EXISTS does not add columns to databases from
+            # earlier versions; keep upgrades safe for existing installations.
+            cur.execute("ALTER TABLE jobs ADD COLUMN IF NOT EXISTS failing_stage TEXT")
+            cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS stage TEXT NOT NULL DEFAULT 'legacy'")
+            cur.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'partition'")
+            cur.execute("CREATE INDEX IF NOT EXISTS tasks_claim_idx ON tasks (stage, status, id)")
     finally:
         conn.close()

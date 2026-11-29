@@ -13,7 +13,7 @@
   tr.job { cursor: pointer; } tr.job:hover { background: #f5f8ff; }
   .bar { background: #eee; border-radius: 4px; height: 10px; width: 120px; display: inline-block; }
   .bar > span { background: #3b82f6; display: block; height: 100%; border-radius: 4px; }
-  .done { color: #15803d; } .failed { color: #b91c1b; } .running { color: #b45309; }
+  .done, .completed { color: #15803d; } .failed { color: #b91c1b; } .running { color: #b45309; }
   pre { background: #f6f8fa; padding: .75rem; overflow: auto; max-height: 340px; }
   #msg { color: #b91c1b; font-weight: bold; }
 </style>
@@ -46,6 +46,9 @@
 
 <section id="detail" hidden>
   <h2>Job <span id="did"></span></h2>
+  <h3>Stage progress</h3>
+  <table><thead><tr><th>Stage</th><th>Status</th><th>Progress</th><th>Duration</th><th>Nodes</th></tr></thead>
+    <tbody id="stages"></tbody></table><br>
   <div id="distribution"></div>
   <pre id="result"></pre>
 </section>
@@ -125,7 +128,14 @@ async function refresh() {
       <td>${bar(j.done, j.tasks)}</td><td>${j.elapsed_s == null ? "-" : (+j.elapsed_s).toFixed(1) + " s"}</td></tr>`).join("");
     if (selected) {
       const j = await api("/jobs/" + selected);
-      $("detail").hidden = false; $("did").textContent = `#${j.id} (${j.type}) - ${j.status}`;
+      $("detail").hidden = false; $("did").textContent = `#${j.id} (${j.type}) - ${j.status}` +
+        (j.failing_stage ? ` (failed at ${j.failing_stage})` : "");
+      $("stages").innerHTML = (j.stages || []).map(s => `<tr>
+        <td>${s.stage}</td><td class="${s.status}">${s.status}</td>
+        <td>${bar(s.completed_tasks, s.total_tasks)}</td>
+        <td>${s.duration_s == null ? "-" : (+s.duration_s).toFixed(2) + " s"}</td>
+        <td>${(s.by_node || []).map(n => `${n.node}: ${n.completed_tasks}/${n.tasks}`).join(", ")}</td>
+      </tr>`).join("");
       $("distribution").innerHTML = "<table><thead><tr><th>Node</th><th>Tasks claimed</th><th>Done</th><th>CPU busy time</th></tr></thead><tbody>" +
         j.by_node.map(n => `<tr><td>${n.node}</td><td>${n.tasks}</td><td>${n.done}</td><td>${(n.busy_ms / 1000).toFixed(1)} s</td></tr>`).join("") +
         "</tbody></table><br>";

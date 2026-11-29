@@ -1,14 +1,14 @@
 # Distributed Database Processing Platform (K3s)
 
-Users submit database-processing jobs in a web UI. The API splits each job into independent
-tasks stored in a PostgreSQL queue. Python worker pods on **both** worker nodes claim tasks
-atomically (`FOR UPDATE SKIP LOCKED`), do the CPU-heavy work in Python, and write results back.
+Users submit database-processing jobs in a web UI. The API creates the stage plan and independent
+tasks in PostgreSQL at job submission. Each stage has its own Deployment; its pods claim only that
+stage's tasks atomically (`FOR UPDATE SKIP LOCKED`) and write inspectable outputs to PostgreSQL.
 
 ```
- browser -> api (NodePort 30080) -> PostgreSQL (task queue + data, Worker Node 1, PVC)
-                                         ^   ^
-                       worker pods  -----+   +-----  worker pods
-                       (Worker Node 1)               (Worker Node 2)
+ browser -> api (NodePort 30080) -> PostgreSQL (queue + data, node-local PVC)
+                                         ^
+             validate -> clean -> dedupe -> stats -> anomaly -> sort -> report
+                         stage-specific Kubernetes Deployments
 ```
 
 ## Layout
@@ -18,8 +18,8 @@ atomically (`FOR UPDATE SKIP LOCKED`), do the CPU-heavy work in Python, and writ
 | `app/dbp/api.py`, `static/index.html` | FastAPI app + web UI (create dataset, submit jobs, see per-node distribution) |
 | `app/dbp/worker.py` | Worker loop: claim, process, save, finalize/reduce, recover lost tasks |
 | `app/dbp/processing.py` | Split / run / reduce for each task type |
-| `k8s/` | Namespace+config, PostgreSQL StatefulSet+PVC, API Deployment+Service, Worker Deployment |
-| `scripts/deploy.ps1` | Label nodes, create DB secret, apply manifests, set the image |
+| `k8s/base/`, `k8s/overlays/` | Kustomize base and resource/placement scenarios for PostgreSQL, API, Redis, and stage workers |
+| `scripts/deploy.ps1` | Create DB secret, deploy a selected scenario, and use a commit-SHA image |
 | `.github/workflows/build-image.yml` | Builds and pushes the image to GHCR on every push to `main` |
 
 Task types: Calculate Statistics, Find Duplicates, Join Records on Key, Detect Anomalies,
@@ -28,9 +28,18 @@ and reports the pair count and sum of absolute value differences without storing
 (Compare Datasets is not implemented yet; add a runner/reducer pair in `processing.py`.)
 Anomaly detection uses z-scores computed per chunk, which is an approximation on random data.
 
+## Breaking changes
+
+- Processing jobs now create stage-specific tasks at submission. API clients should treat
+  `completed` as the terminal success status (the old worker used `done`) and can read
+  per-stage progress from `GET /api/jobs/{id}`.
+- Dataset generation now runs as PostgreSQL setup during `POST /api/dataset` and returns
+  after the insert completes. Pass `seed` to reproduce the generated dataset; the response
+  still includes a completed job ID for the UI.
 
 
-The workflow publishes `ghcr.io/<you>/<repo>/dbp-platform:latest`. The DB password is **not** in the repo;
+
+The workflow publishes `ghcr.io/<you>/<repo>/dbp-platform:<commit-sha>`. The DB password is **not** in the repo;
 `deploy.ps1` generates it and stores it only in the cluster. If the GHCR package is private, either
 make it public (Package settings) or pass `-RegistryUser`/`-RegistryToken` (a PAT with `read:packages`) to the deploy script.
 
@@ -128,19 +137,26 @@ kubectl get nodes
 
 ## 2. Deploy
 
-Find the node names with `kubectl get nodes` (Worker Node 1 hosts PostgreSQL).
+Build workflow images are tagged with the commit SHA. Select one of the scenarios:
 
 ```powershell
-# image pulled from GHCR by the nodes (recommended)
-.\scripts\deploy.ps1 -Node1 <worker1-name> -Node2 <worker2-name> -Image ghcr.io/<you>/<repo>/dbp-platform:latest
+# No resource requests/limits or placement rules
+.\scripts\deploy.ps1 -Scenario scenario-1-none -Image ghcr.io/<you>/<repo>/dbp-platform:<40-char-commit-sha>
 
-# or build locally and copy to the workers over SSH (passwordless sudo needed; use Tailscale IPs)
-.\scripts\deploy.ps1 -Node1 <worker1-name> -Node2 <worker2-name> -Workers user@<w1-ts-ip>,user@<w2-ts-ip>
+# Resources only, or resources plus all placement policies
+.\scripts\deploy.ps1 -Scenario scenario-2-resources -Image ghcr.io/<you>/<repo>/dbp-platform:<40-char-commit-sha>
+.\scripts\deploy.ps1 -Scenario scenario-3-policies -Image ghcr.io/<you>/<repo>/dbp-platform:<40-char-commit-sha>
 ```
 
-The script labels the nodes (`dbp/worker=true` on both, `dbp/db=true` on Worker 1), creates the
-`postgres-credentials` secret once (random password), applies `k8s/`, and points the API and worker
-Deployments at the image. Re-running it is safe and keeps the existing password.
+For the stepwise policy experiments use `scenario-3a-spread`, `scenario-3b-plus-anti-affinity`,
+`scenario-3c-plus-affinity`, then `scenario-3d-plus-taint`. `single-node` places all pods on the
+node labeled `dbp/db=true` for sizing experiments. The deploy script does not label or taint nodes;
+see [docs/MANUAL-STEPS.md](docs/MANUAL-STEPS.md) for commands you run yourself.
+
+The deploy script creates the `postgres-credentials` secret once, applies the selected overlay,
+and waits for PostgreSQL, API, Redis, and every stage Deployment. Re-running it keeps the database
+password and updates the image and resources. A commit-SHA image tag is required; `latest` is not used.
+For a local image copied to nodes over SSH, provide `-Workers user@<node>,... -Image dbp-platform:<40-char-commit-sha>`.
 
 Open `http://<node-tailscale-ip>:30080` from any device on your tailnet, generate a dataset
 (e.g. 2,000,000 rows), and submit jobs. The job detail shows how many tasks each node claimed
@@ -149,20 +165,85 @@ and its CPU busy time. The app has no login, so do not expose it with Tailscale 
 ## Experiments
 
 ```bash
-kubectl -n dbp get pods -o wide                      # workers should be split across both nodes
+kubectl -n dbp get deploy,statefulset,svc,pods -o wide --show-labels
 kubectl top nodes; kubectl top pods -n dbp           # metrics-server ships with K3s
-kubectl -n dbp scale deployment/worker --replicas=8  # more workers
-kubectl -n dbp logs deploy/worker --tail=20
+kubectl -n dbp logs deploy/validate --tail=20
+kubectl -n dbp logs deploy/clean --tail=20
+kubectl -n dbp logs deploy/dedupe --tail=20
+kubectl -n dbp logs deploy/stats --tail=20
+kubectl -n dbp logs deploy/anomaly --tail=20
+kubectl -n dbp logs deploy/sort --tail=20
+kubectl -n dbp logs deploy/report --tail=20
 ```
 
-Adjust CPU requests/limits in `k8s/30-worker.yaml` and `k8s/10-postgres.yaml` to study contention
-on Worker Node 1. Smaller `chunk size` => more tasks => finer load balancing.
-Worker placement uses `topologySpreadConstraints` (maxSkew 1), so replicas stay balanced; with
-`DoNotSchedule`, a replica stays Pending if it cannot satisfy the spread.
+Validate that the placement table matches the rendered policy overlay:
+
+```powershell
+python -m pip install -r scripts/requirements-check-policies.txt
+python scripts/check-policies.py
+```
+
+Run a seeded Full pipeline workload and collect the per-run CSV:
+
+```powershell
+python scripts/run-workload.py --scenario scenario-3-policies --seed 42 --rows 10000 `
+  --chunk-size 2000 --partitions 4 --replica dedupe=2 --replica anomaly=2 `
+  --metrics-output results/scenario-3-policies/run-1.csv
+```
+
+The runner waits for the job and can collect metrics at 5-second intervals while it runs. For a
+baseline-relative CPU-limit proxy, pass `--baseline-csv` pointing to a scenario 1 run CSV. To run
+increasing dataset sizes on the single-node overlay and aggregate node peaks, OOMKills, evictions,
+and completion time:
+
+```powershell
+.\scripts\size-single-node.ps1 -Image ghcr.io/<you>/<repo>/dbp-platform:<40-char-commit-sha> `
+  -Sizes 10000,50000,100000,250000 -Seed 42 -ChunkSize 2000 -Partitions 4
+```
+
+Each stage has its own Deployment and replica count. `-ReplicaCounts @{ dedupe = 4; anomaly = 4 }`
+overrides stage counts during deployment. The scheduler is the default Kubernetes scheduler in all
+scenarios; the experiment changes resource requests/limits and placement rules only.
+
+Run controlled repeats with the Step 7 orchestrator. It deploys each scenario by the required
+commit-SHA image, waits for Ready pods, truncates run data, runs a discarded warm-up, truncates
+again, then writes each measured repeat to `results/<scenario>/run-<n>.csv`:
+
+```powershell
+.\scripts\run-experiment.ps1 -Scenarios @("scenario-1-none", "scenario-2-resources", "scenario-3-policies") `
+  -Repeats 3 -Seed 42 -Rows 10000 -ChunkSize 2000 -Partitions 4 `
+  -ReplicaCounts @{ dedupe = 2; anomaly = 2 } `
+  -Image ghcr.io/<you>/<repo>/dbp-platform:<40-char-commit-sha>
+```
+
+The run script performs real cluster deployments and database resets. Use it for short smoke
+checks only until you are ready to run the full experiment. The resource derivation reads only
+scenario 1 files and uses `kubectl top` pod samples whose timestamps fall between the stage's
+database `started_at` and `finished_at` values. It writes a review-only suggestion file; it never
+changes scenario manifests. The documented starting heuristic is CPU request=median, CPU
+limit=1.75x p95, memory request=p95, and memory limit=1.35x observed maximum, rounded upward.
+
+```powershell
+python scripts/derive-resources.py results/scenario-1-none/run-1.csv `
+  results/scenario-1-none/run-2.csv --output results/derived-resources.yaml
+python scripts/summarize.py results --output results/summary.csv
+```
+
+Run scenario 1 first so later runs can include the duration-based CPU-limit proxy. Allow longer
+scenario 1 jobs to collect several in-window samples per stage; stages shorter than the sampling
+interval may have no usable samples and will be omitted from the derived suggestions.
+
+### Placement troubleshooting
+
+PostgreSQL's `dbp/db=true` node affinity and the `single-node` overlay's node selector are required
+rules. A missing label can leave a pod Pending. For any Pending pod, run
+`kubectl -n dbp describe pod <pod-name>` and inspect the Events at the bottom; also check
+`kubectl get events -n dbp --sort-by=.lastTimestamp`. Topology spread is preferred (`ScheduleAnyway`)
+so it does not block scheduling.
 
 ## Notes
 
-- To pull a new image after a push: `kubectl -n dbp rollout restart deployment/api deployment/worker`
-  (the `latest` tag with `IfNotPresent` is cached, so prefer deploying a commit-SHA tag: `...:<sha>`).
-- PostgreSQL data lives on Worker Node 1's disk (local-path PV). If that node is lost, so is the data.
+- PostgreSQL keeps its StatefulSet PVC using the `local-path` StorageClass, with a 10Gi claim.
+  The volume is backed by node-local disk on the node where K3s provisions it; pod restarts retain
+  data, but losing that node or its disk makes the database unavailable. The volume is not ephemeral.
 - Tasks claimed by a dead pod are returned to the queue after 5 minutes (`STALE_SECONDS`), up to 3 attempts.

@@ -1,0 +1,13 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: validate
+spec:
+  template:
+    spec:
+      containers:
+        - name: worker
+          # TODO: replace with measured values (see Step 7); current generic-worker baseline.
+          resources:
+            requests: {cpu: 500m, memory: 256Mi}
+            limits: {cpu: "1", memory: 1Gi}

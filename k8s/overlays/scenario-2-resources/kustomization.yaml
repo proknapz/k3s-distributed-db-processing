@@ -1,0 +1,17 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+patches:
+  - path: api-resources.yaml
+    target: {group: apps, version: v1, kind: Deployment, name: api}
+  - path: postgres-resources.yaml
+    target: {group: apps, version: v1, kind: StatefulSet, name: postgres}
+  - path: redis-resources.yaml
+    target: {group: apps, version: v1, kind: Deployment, name: redis}
+  - path: worker-resources.yaml
+    target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: "^(validate|clean|dedupe|stats|anomaly|sort|report|join)$"

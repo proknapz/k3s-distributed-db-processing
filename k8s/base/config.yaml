@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+data:
+  PGHOST: postgres
+  PGPORT: "5432"
+  PGDATABASE: dbp
+  HANDOFF: poll
+  POLL_SECONDS: "1"

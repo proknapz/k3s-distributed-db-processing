@@ -1,0 +1,199 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: validate
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: dbp, dbp/stage: validate}
+  template:
+    metadata:
+      labels: {app: dbp, dbp/stage: validate}
+    spec:
+      containers:
+        - name: worker
+          image: dbp-platform:SHA
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "dbp.worker"]
+          envFrom: [{configMapRef: {name: app-config}}]
+          env:
+            - {name: STAGE, value: validate}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: PGUSER, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_USER}}}
+            - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_PASSWORD}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clean
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: dbp, dbp/stage: clean}
+  template:
+    metadata:
+      labels: {app: dbp, dbp/stage: clean}
+    spec:
+      containers:
+        - name: worker
+          image: dbp-platform:SHA
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "dbp.worker"]
+          envFrom: [{configMapRef: {name: app-config}}]
+          env:
+            - {name: STAGE, value: clean}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: PGUSER, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_USER}}}
+            - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_PASSWORD}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dedupe
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: dbp, dbp/stage: dedupe}
+  template:
+    metadata:
+      labels: {app: dbp, dbp/stage: dedupe}
+    spec:
+      containers:
+        - name: worker
+          image: dbp-platform:SHA
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "dbp.worker"]
+          envFrom: [{configMapRef: {name: app-config}}]
+          env:
+            - {name: STAGE, value: dedupe}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: PGUSER, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_USER}}}
+            - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_PASSWORD}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stats
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: dbp, dbp/stage: stats}
+  template:
+    metadata:
+      labels: {app: dbp, dbp/stage: stats}
+    spec:
+      containers:
+        - name: worker
+          image: dbp-platform:SHA
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "dbp.worker"]
+          envFrom: [{configMapRef: {name: app-config}}]
+          env:
+            - {name: STAGE, value: stats}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: PGUSER, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_USER}}}
+            - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_PASSWORD}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: anomaly
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: dbp, dbp/stage: anomaly}
+  template:
+    metadata:
+      labels: {app: dbp, dbp/stage: anomaly}
+    spec:
+      containers:
+        - name: worker
+          image: dbp-platform:SHA
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "dbp.worker"]
+          envFrom: [{configMapRef: {name: app-config}}]
+          env:
+            - {name: STAGE, value: anomaly}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: PGUSER, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_USER}}}
+            - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_PASSWORD}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sort
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: dbp, dbp/stage: sort}
+  template:
+    metadata:
+      labels: {app: dbp, dbp/stage: sort}
+    spec:
+      containers:
+        - name: worker
+          image: dbp-platform:SHA
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "dbp.worker"]
+          envFrom: [{configMapRef: {name: app-config}}]
+          env:
+            - {name: STAGE, value: sort}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: PGUSER, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_USER}}}
+            - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_PASSWORD}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: report
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: dbp, dbp/stage: report}
+  template:
+    metadata:
+      labels: {app: dbp, dbp/stage: report}
+    spec:
+      containers:
+        - name: worker
+          image: dbp-platform:SHA
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "dbp.worker"]
+          envFrom: [{configMapRef: {name: app-config}}]
+          env:
+            - {name: STAGE, value: report}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: PGUSER, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_USER}}}
+            - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_PASSWORD}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: join
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: dbp, dbp/stage: join}
+  template:
+    metadata:
+      labels: {app: dbp, dbp/stage: join}
+    spec:
+      containers:
+        - name: worker
+          image: dbp-platform:SHA
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "dbp.worker"]
+          envFrom: [{configMapRef: {name: app-config}}]
+          env:
+            - {name: STAGE, value: join}
+            - {name: POD_NAME, valueFrom: {fieldRef: {fieldPath: metadata.name}}}
+            - {name: NODE_NAME, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+            - {name: PGUSER, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_USER}}}
+            - {name: PGPASSWORD, valueFrom: {secretKeyRef: {name: postgres-credentials, key: POSTGRES_PASSWORD}}}

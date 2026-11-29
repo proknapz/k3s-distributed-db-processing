@@ -1,47 +1,35 @@
-#!/bin/bash
-set -e
+#!/usr/bin/env bash
+set -euo pipefail
 
-NODE1=$1
-NODE2=$2
-IMAGE=$3
+SCENARIO="${1:-scenario-3-policies}"
+IMAGE="${2:-}"
+if [[ ! "$IMAGE" =~ :[0-9a-f]{40}$ ]]; then
+  echo "Usage: ./deploy.sh <scenario> <image-with-full-commit-sha-tag>" >&2
+  echo "Example: ./deploy.sh scenario-3-policies ghcr.io/org/repo/dbp-platform:<40-char-sha>" >&2
+  exit 2
+fi
+case "$SCENARIO" in
+  scenario-1-none|scenario-2-resources|scenario-3-policies|scenario-3a-spread|\
+  scenario-3b-plus-anti-affinity|scenario-3c-plus-affinity|scenario-3d-plus-taint|single-node) ;;
+  *) echo "Unknown scenario: $SCENARIO" >&2; exit 2 ;;
+esac
 
-# If only two arguments are provided, the second one might be the image
-if [ -z "$3" ]; then
-    IMAGE=$2
-    NODE2=""
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+kubectl apply -f "$ROOT/k8s/base/namespace.yaml"
+if ! kubectl -n dbp get secret postgres-credentials >/dev/null 2>&1; then
+  password="$(openssl rand -hex 24)"
+  kubectl -n dbp create secret generic postgres-credentials \
+    --from-literal=POSTGRES_DB=dbp \
+    --from-literal=POSTGRES_USER=dbp \
+    --from-literal="POSTGRES_PASSWORD=$password"
 fi
 
-if [ -z "$NODE1" ] || [ -z "$IMAGE" ]; then
-    echo "Usage: ./deploy.sh <node1> [node2] <image>"
-    echo "Example: ./deploy.sh laptop-r10q787a desktop-g8j5afn ghcr.io/proknapz/k3s-distributed-db-processing/dbp-platform:latest"
-    exit 1
-fi
-
-echo ">> Labeling nodes..."
-sudo kubectl label node $NODE1 dbp/worker=true --overwrite
-if [ ! -z "$NODE2" ]; then
-    sudo kubectl label node $NODE2 dbp/worker=true --overwrite
-fi
-sudo kubectl label node $NODE1 dbp/db=true --overwrite
-
-echo ">> Applying namespace config..."
-sudo kubectl apply -f ./k8s/00-namespace-config.yaml
-
-echo ">> Managing DB secrets..."
-if ! sudo kubectl -n dbp get secret postgres-credentials > /dev/null 2>&1; then
-    PW=$(openssl rand -base64 24 | tr -dc 'a-zA-Z0-9' | head -c 24)
-    sudo kubectl -n dbp create secret generic postgres-credentials --from-literal=POSTGRES_DB=dbp --from-literal=POSTGRES_USER=dbp --from-literal=POSTGRES_PASSWORD=$PW
-fi
-
-echo ">> Deploying platform..."
-sudo kubectl apply -f ./k8s
-sudo kubectl -n dbp set image deployment/api api=$IMAGE
-sudo kubectl -n dbp set image deployment/worker worker=$IMAGE
-
-echo ">> Waiting for rollout..."
-sudo kubectl -n dbp rollout status statefulset/postgres --timeout=300s
-sudo kubectl -n dbp rollout status deployment/api --timeout=300s
-sudo kubectl -n dbp rollout status deployment/worker --timeout=300s
-
-sudo kubectl -n dbp get pods -o wide
-echo -e "\nOpen http://<node-ip>:30080"
+kubectl kustomize "$ROOT/k8s/overlays/$SCENARIO" \
+  | sed "s#dbp-platform:SHA#$IMAGE#g" \
+  | kubectl apply -f -
+kubectl -n dbp rollout status statefulset/postgres --timeout=300s
+for deployment in api redis validate clean dedupe stats anomaly sort report join; do
+  kubectl -n dbp rollout status "deployment/$deployment" --timeout=300s
+done
+kubectl -n dbp get pods -o wide --show-labels
+echo "Scenario $SCENARIO deployed with $IMAGE"

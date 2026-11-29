@@ -10,6 +10,8 @@ import math
 import uuid
 from collections import Counter
 
+from psycopg2.extras import Json
+
 JOB_TYPES = {
     "statistics": "Calculate Statistics",
     "duplicates": "Find Duplicates",
@@ -17,6 +19,7 @@ JOB_TYPES = {
     "anomalies": "Detect Anomalies",
     "sort": "Sort Data",
     "report": "Generate Report",
+    "full_pipeline": "Full pipeline",
 }
 
 TOP_N = 20
@@ -256,3 +259,204 @@ REDUCERS = {
     "report": _reduce_report,
     "seed_dataset": _reduce_seed_dataset,
 }
+
+
+# A stage performs one operation. Job selections stop at the corresponding
+# stage; the API creates all prerequisite stages in this order.
+STAGE_ORDER = ("validate", "clean", "dedupe", "stats", "anomaly", "sort", "report")
+JOB_STAGE_END = {
+    "duplicates": "dedupe",
+    "statistics": "stats",
+    "anomalies": "anomaly",
+    "sort": "sort",
+    "report": "report",
+    "full_pipeline": "report",
+}
+
+STAGE_DEPENDENCIES = {
+    "validate": (), "clean": ("validate",), "dedupe": ("clean",),
+    "stats": ("dedupe",), "anomaly": ("stats",),
+    "sort": ("anomaly",), "report": ("sort",), "join": ("clean",),
+}
+
+
+def stages_for(job_type):
+    """Return the ordered prerequisite stages for a selected job type."""
+    if job_type == "join":
+        return ["validate", "clean", "join"]
+    end = JOB_STAGE_END[job_type]
+    return list(STAGE_ORDER[:STAGE_ORDER.index(end) + 1])
+
+
+def _save_output(conn, job_id, stage, key, partition_idx, data):
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO stage_outputs (job_id, stage, output_key, partition_idx, data) "
+            "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (job_id, stage, output_key) "
+            "DO UPDATE SET partition_idx = EXCLUDED.partition_idx, data = EXCLUDED.data, "
+            "created_at = now()",
+            (job_id, stage, key, partition_idx, Json(data)))
+
+
+def _range(payload):
+    return int(payload["lo"]), int(payload["hi"])
+
+
+def run_stage(stage, job_id, params, payload, conn):
+    """Execute a single stage partition and persist its inspectable output."""
+    part = int(payload.get("part", payload.get("idx", 0)))
+    lo, hi = _range(payload) if "lo" in payload else (None, None)
+    if stage == "validate":
+        # Persist accepted source rows; invalid and blank values are excluded.
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM stage_records WHERE job_id=%s AND stage=%s AND source_id BETWEEN %s AND %s",
+                        (job_id, stage, lo, hi))
+            cur.execute(
+                "INSERT INTO stage_records (job_id, stage, source_id, category, key, value) "
+                "SELECT %s, %s, id, btrim(category), btrim(key), value FROM records "
+                "WHERE id BETWEEN %s AND %s AND btrim(category) <> '' AND btrim(key) <> '' "
+                "AND value > '-Infinity'::float8 AND value < 'Infinity'::float8 "
+                "ON CONFLICT (job_id, stage, source_id) DO UPDATE SET "
+                "category=EXCLUDED.category, key=EXCLUDED.key, value=EXCLUDED.value",
+                (job_id, stage, lo, hi))
+            written = cur.rowcount
+        result = {"accepted_rows": written, "range": [lo, hi]}
+    elif stage == "clean":
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM stage_records WHERE job_id=%s AND stage=%s AND source_id BETWEEN %s AND %s",
+                        (job_id, stage, lo, hi))
+            cur.execute(
+                "INSERT INTO stage_records (job_id, stage, source_id, category, key, value) "
+                "SELECT job_id, %s, source_id, lower(btrim(category)), upper(btrim(key)), value "
+                "FROM stage_records WHERE job_id=%s AND stage='validate' AND source_id BETWEEN %s AND %s "
+                "ON CONFLICT (job_id, stage, source_id) DO UPDATE SET "
+                "category=EXCLUDED.category, key=EXCLUDED.key, value=EXCLUDED.value",
+                (stage, job_id, lo, hi))
+            written = cur.rowcount
+        result = {"cleaned_rows": written, "range": [lo, hi]}
+    elif stage == "dedupe":
+        parts = int(payload["parts"])
+        bucket = int(payload["part"])
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM stage_records WHERE job_id=%s AND stage=%s "
+                        "AND mod(abs(hashtext(key)::bigint), %s)=%s", (job_id, stage, parts, bucket))
+            cur.execute(
+                "INSERT INTO stage_records (job_id, stage, source_id, category, key, value) "
+                "SELECT DISTINCT ON (key) job_id, %s, source_id, category, key, value "
+                "FROM stage_records WHERE job_id=%s AND stage='clean' "
+                "AND mod(abs(hashtext(key)::bigint), %s)=%s ORDER BY key, source_id "
+                "ON CONFLICT (job_id, stage, source_id) DO UPDATE SET "
+                "category=EXCLUDED.category, key=EXCLUDED.key, value=EXCLUDED.value",
+                (stage, job_id, parts, bucket))
+            unique_rows = cur.rowcount
+            cur.execute("SELECT count(*), count(DISTINCT key) FROM stage_records "
+                        "WHERE job_id=%s AND stage='clean' AND mod(abs(hashtext(key)::bigint), %s)=%s",
+                        (job_id, parts, bucket))
+            input_rows, distinct_keys = cur.fetchone()
+        result = {"input_rows": input_rows, "unique_rows": unique_rows,
+                  "duplicate_rows": input_rows - distinct_keys, "part": bucket}
+    elif stage == "stats":
+        n, mean, m2 = 0, 0.0, 0.0
+        lo_v, hi_v = math.inf, -math.inf
+        for (value,) in _stream(conn, "SELECT value FROM stage_records WHERE job_id=%s "
+                                "AND stage='dedupe' AND source_id BETWEEN %s AND %s",
+                                (job_id, lo, hi)):
+            n += 1
+            delta = value - mean
+            mean += delta / n
+            m2 += delta * (value - mean)
+            lo_v, hi_v = min(lo_v, value), max(hi_v, value)
+        result = {"n": n, "mean": mean, "m2": m2,
+                  "min": lo_v if n else None, "max": hi_v if n else None,
+                  "lo": lo, "hi": hi}
+    elif stage == "join":
+        # Preserve the existing same-key pair-count operation as a stage that
+        # consumes cleaned rows and persists its partition aggregate.
+        values = {}
+        for key, value in _stream(
+                conn, "SELECT key, value FROM stage_records WHERE job_id=%s "
+                      "AND stage='clean' AND mod(abs(hashtext(key)::bigint), %s)=%s",
+                (job_id, int(payload["parts"]), int(payload["part"]))):
+            values.setdefault(key, []).append(value)
+        pairs = sum(len(v) * (len(v) - 1) // 2 for v in values.values())
+        differences = sum(abs(left - right) for group in values.values()
+                          for i, left in enumerate(group) for right in group[i + 1:])
+        result = {"rows_scanned": sum(map(len, values.values())), "keys": len(values),
+                  "matched_pairs": pairs, "sum_absolute_value_difference": differences}
+    elif stage == "anomaly":
+        with conn.cursor() as cur:
+            cur.execute("SELECT data FROM stage_outputs WHERE job_id=%s AND stage='stats' "
+                        "AND output_key='summary'", (job_id,))
+            summary_row = cur.fetchone()
+        if not summary_row:
+            raise RuntimeError("stats summary is missing")
+        summary = summary_row[0]
+        threshold = float(params.get("z_threshold", 3.0))
+        std = float(summary.get("std_dev", 0.0)) or 1.0
+        found = []
+        for record_id, value in _stream(
+                conn, "SELECT source_id, value FROM stage_records WHERE job_id=%s "
+                      "AND stage='dedupe' AND source_id BETWEEN %s AND %s", (job_id, lo, hi)):
+            z = (value - float(summary.get("mean", 0.0))) / std
+            if abs(z) > threshold:
+                found.append({"id": record_id, "value": value, "z_score": z})
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM stage_outputs WHERE job_id=%s AND stage=%s AND partition_idx=%s",
+                        (job_id, stage, part))
+        for item in found:
+            _save_output(conn, job_id, stage, f"anomaly:{item['id']}", part, item)
+        result = {"anomalies": len(found), "range": [lo, hi]}
+    elif stage == "sort":
+        column = "key" if params.get("column") == "key" else "value"
+        descending = params.get("order", "desc") == "desc"
+        rows = list(_stream(conn, f"SELECT source_id, {column} FROM stage_records "
+                            "WHERE job_id=%s AND stage='dedupe' AND source_id BETWEEN %s AND %s",
+                            (job_id, lo, hi)))
+        rows.sort(key=lambda row: row[1], reverse=descending)
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*) FROM stage_outputs WHERE job_id=%s AND stage='anomaly' "
+                    "AND output_key LIKE 'anomaly:%%'", (job_id,))
+            anomaly_count = cur.fetchone()[0]
+        result = {"rows": len(rows), "top": rows[:TOP_N], "anomaly_count": anomaly_count,
+                  "column": column, "order": "desc" if descending else "asc"}
+    else:
+        raise ValueError(f"unknown pipeline stage: {stage}")
+
+    _save_output(conn, job_id, stage, f"partition:{part}", part, result)
+    return result
+
+
+def reduce_stage(stage, job_id, params, conn):
+    """Perform a stage's merge operation and persist its inspectable result."""
+    with conn.cursor() as cur:
+        cur.execute("SELECT data FROM stage_outputs WHERE job_id=%s AND stage=%s "
+                    "AND output_key LIKE 'partition:%%' ORDER BY partition_idx", (job_id, stage))
+        parts = [row[0] for row in cur.fetchall()]
+    if stage == "stats":
+        result = _reduce_statistics(params, parts)
+        _save_output(conn, job_id, stage, "summary", None, result)
+    elif stage == "sort":
+        desc = params.get("order", "desc") == "desc"
+        merged = heapq.merge(*(part["top"] for part in parts), key=lambda row: row[1], reverse=desc)
+        result = {"rows_sorted": sum(part["rows"] for part in parts),
+                  "column": params.get("column", "value"), "order": "desc" if desc else "asc",
+                  "top": [{"id": row[0], "value": row[1]} for row in list(merged)[:TOP_N]],
+                  "anomalies": max((part["anomaly_count"] for part in parts), default=0)}
+        _save_output(conn, job_id, stage, "summary", None, result)
+    elif stage == "report":
+        # The report consumes sorted stage output, including ordering, counts,
+        # selected top rows, and anomaly totals.
+        with conn.cursor() as cur:
+            cur.execute("SELECT data FROM stage_outputs WHERE job_id=%s AND stage='sort' "
+                        "AND output_key='summary'", (job_id,))
+            row = cur.fetchone()
+        if not row:
+            raise RuntimeError("sort summary is missing")
+        sorted_result = row[0]
+        result = {"total_unique_rows": sorted_result["rows_sorted"],
+                  "sort_column": sorted_result["column"], "sort_order": sorted_result["order"],
+                  "top_rows": sorted_result["top"], "anomaly_count": sorted_result["anomalies"]}
+        _save_output(conn, job_id, stage, "report", None, result)
+    else:
+        raise ValueError(f"stage {stage} has no reduce operation")
+    return result

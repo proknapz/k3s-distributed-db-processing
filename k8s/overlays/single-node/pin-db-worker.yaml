@@ -1,0 +1,9 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: validate
+spec:
+  template:
+    spec:
+      nodeSelector:
+        dbp/db: "true"
