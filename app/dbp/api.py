@@ -36,6 +36,11 @@ class DatasetRequest(BaseModel):
 
 class JobRequest(BaseModel):
     type: Literal["statistics", "duplicates", "join", "anomalies", "sort", "report", "full_pipeline"]
+    scenario: Literal[
+        "scenario-1-none", "scenario-2-resources", "scenario-3-policies",
+        "scenario-3a-spread", "scenario-3b-plus-anti-affinity",
+        "scenario-3c-plus-affinity", "scenario-3d-plus-taint", "single-node",
+    ] | None = None
     params: dict = Field(default_factory=dict)
 
 
@@ -54,6 +59,11 @@ def health():
 @app.get("/api/job-types")
 def job_types():
     return processing.JOB_TYPES
+
+
+@app.get("/api/scenario")
+def active_scenario():
+    return {"scenario": os.getenv("DBP_SCENARIO", "scenario-3-policies")}
 
 
 @app.get("/api/dataset")
@@ -92,7 +102,16 @@ def generate_dataset(req: DatasetRequest):
 
 @app.post("/api/jobs", status_code=201)
 def create_job(req: JobRequest):
+    active = os.getenv("DBP_SCENARIO", "scenario-3-policies")
+    scenario = req.scenario or active
+    if scenario != active:
+        raise HTTPException(
+            409,
+            f"Selected {scenario}, but {active} is deployed. Deploy the selected scenario "
+            "with scripts/deploy.ps1, then submit again.",
+        )
     params = dict(req.params)
+    params["scenario"] = scenario
     try:
         chunk = int(params.setdefault("chunk_size", 250000))
         parts = int(params.setdefault("partitions", 8))
@@ -139,6 +158,7 @@ def create_job(req: JobRequest):
 JOB_SUMMARY = """
 SELECT j.id, j.type, j.status, j.created_at, j.started_at, j.finished_at,
        EXTRACT(EPOCH FROM (COALESCE(j.finished_at, now()) - j.started_at))::float AS elapsed_s,
+       j.params ->> 'scenario' AS scenario,
        count(t.id) AS tasks,
        count(t.id) FILTER (WHERE t.status = 'done') AS done
 FROM jobs j LEFT JOIN tasks t ON t.job_id = j.id

@@ -56,7 +56,7 @@ spec:
               podAffinityTerm:
                 topologyKey: kubernetes.io/hostname
                 labelSelector:
-                  matchLabels: {app: dbp, dbp/component: postgres}
+                  matchLabels: {dbp/role: database}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -72,7 +72,7 @@ spec:
               podAffinityTerm:
                 topologyKey: kubernetes.io/hostname
                 labelSelector:
-                  matchLabels: {app: dbp, dbp/component: postgres}
+                  matchLabels: {dbp/role: database}
 ---
 apiVersion: apps/v1
 kind: Deployment

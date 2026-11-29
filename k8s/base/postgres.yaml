@@ -28,6 +28,7 @@ spec:
       labels:
         app: dbp
         dbp/component: postgres
+        dbp/role: database
     spec:
       containers:
         - name: postgres

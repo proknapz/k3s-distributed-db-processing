@@ -162,6 +162,11 @@ Open `http://<node-tailscale-ip>:30080` from any device on your tailnet, generat
 (e.g. 2,000,000 rows), and submit jobs. The job detail shows how many tasks each node claimed
 and its CPU busy time. The app has no login, so do not expose it with Tailscale Funnel.
 
+The web UI's **Allocation scenario** selector records the scenario with each job and accepts a
+submission only when that scenario is currently deployed. To switch the active scenario, use
+`scripts/deploy.ps1 -Scenario ...` first; the UI displays the active scenario and explains when
+the selected one needs deployment. This prevents runs from being mislabeled.
+
 ## Experiments
 
 ```bash
@@ -207,7 +212,8 @@ scenarios; the experiment changes resource requests/limits and placement rules o
 
 Run controlled repeats with the Step 7 orchestrator. It deploys each scenario by the required
 commit-SHA image, waits for Ready pods, truncates run data, runs a discarded warm-up, truncates
-again, then writes each measured repeat to `results/<scenario>/run-<n>.csv`:
+again, then writes each measured repeat to `results/<scenario>/run-<n>.csv`. Each scenario receives
+one discarded warm-up before its measured repeats:
 
 ```powershell
 .\scripts\run-experiment.ps1 -Scenarios @("scenario-1-none", "scenario-2-resources", "scenario-3-policies") `
@@ -215,6 +221,24 @@ again, then writes each measured repeat to `results/<scenario>/run-<n>.csv`:
   -ReplicaCounts @{ dedupe = 2; anomaly = 2 } `
   -Image ghcr.io/<you>/<repo>/dbp-platform:<40-char-commit-sha>
 ```
+
+For the current cluster, create a separate `dbp_experiment` database in `test-postgres`, then run
+the comparison against it so the 2-million-row demo database and original `postgres` PVC remain
+untouched. The orchestrator removes
+the compute taint for scenarios 1 and 2, applies it only for scenario 3, and removes it on exit.
+It labels the chosen compute node `dbp/compute=true`; provide its hostname:
+
+```powershell
+kubectl -n dbp exec test-postgres-0 -c postgres -- createdb -U dbp dbp_experiment
+.\scripts\run-experiment.ps1 -Scenarios @("scenario-1-none", "scenario-2-resources", "scenario-3-policies") `
+  -Repeats 3 -Seed 42 -Rows 250000 -ChunkSize 25000 -Partitions 8 `
+  -Image ghcr.io/<you>/<repo>/dbp-platform:<40-char-commit-sha> `
+  -DatabaseHost test-postgres -DatabaseName dbp_experiment -ComputeNode k3s-node `
+  -WslDistro Ubuntu -ApiUrl http://localhost:30080
+```
+
+The node label persists; the taint is removed even if a run fails. Each run uses the same seed and
+workload size, and includes a discarded warm-up. Review the CSVs before drawing conclusions.
 
 The run script performs real cluster deployments and database resets. Use it for short smoke
 checks only until you are ready to run the full experiment. The resource derivation reads only

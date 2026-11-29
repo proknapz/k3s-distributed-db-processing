@@ -14,4 +14,10 @@ patches:
       group: apps
       version: v1
       kind: Deployment
-      name: "^(validate|clean|dedupe|stats|anomaly|sort|report|join)$"
+      name: "^(validate|clean|dedupe|stats|anomaly|sort)$"
+  - path: worker-resources-unmeasured.yaml
+    target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: "^(report|join)$"

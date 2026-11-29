@@ -48,7 +48,7 @@ class ExperimentScriptTests(unittest.TestCase):
         policies = metrics.parse_policy_table()
         validate = {"metadata": {"labels": {"app": "dbp", "dbp/stage": "validate"}},
                     "spec": {"nodeName": "worker-a"}}
-        postgres = {"metadata": {"labels": {"app": "dbp", "dbp/component": "postgres"}},
+        postgres = {"metadata": {"labels": {"app": "dbp", "dbp/role": "database"}},
                     "spec": {"nodeName": "worker-a"}}
         node = {"metadata": {"name": "worker-a", "labels": {"kubernetes.io/hostname": "worker-a"}}}
         self.assertEqual(metrics.placement_matches(validate, [validate, postgres], [node], policies), "match")

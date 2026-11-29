@@ -30,6 +30,8 @@
 
 <section>
   <h2>2. Submit a task</h2>
+  <label>Allocation scenario <select id="scenario"></select></label>
+  <div id="scenarioNote" role="status"></div>
   <label>Operation <select id="type"></select></label>
   <label>Chunk size <input id="chunk" type="number" value="250000" min="1000" step="50000"></label>
   <button onclick="submitJob()">Submit</button>
@@ -39,7 +41,7 @@
 <section>
   <h2>3. Jobs</h2>
   <table>
-    <thead><tr><th>ID</th><th>Operation</th><th>Status</th><th>Progress</th><th>Elapsed</th></tr></thead>
+    <thead><tr><th>ID</th><th>Operation</th><th>Scenario</th><th>Status</th><th>Progress</th><th>Elapsed</th></tr></thead>
     <tbody id="jobs"></tbody>
   </table>
 </section>
@@ -73,10 +75,32 @@ async function init() {
   try {
     const types = await api("/job-types");
     $("type").innerHTML = Object.entries(types).map(([k, v]) => `<option value="${k}">${v}</option>`).join("");
+    const scenarios = await api("/scenario");
+    const choices = {
+      "scenario-1-none": "No resource requests or placement policies",
+      "scenario-2-resources": "Resource requests and limits only",
+      "scenario-3-policies": "Resources plus all placement policies",
+      "scenario-3a-spread": "Resources plus topology spread",
+      "scenario-3b-plus-anti-affinity": "Spread plus pod anti-affinity",
+      "scenario-3c-plus-affinity": "Anti-affinity plus pod and node affinity",
+      "scenario-3d-plus-taint": "All policies plus compute-node taint",
+      "single-node": "Pin the workflow to the database node"
+    };
+    $("scenario").innerHTML = Object.entries(choices).map(([k, v]) => `<option value="${k}">${k} — ${v}</option>`).join("");
+    $("scenario").value = scenarios.scenario;
+    updateScenarioNote(scenarios.scenario);
+    $("scenario").addEventListener("change", () => updateScenarioNote(scenarios.scenario));
   } catch (e) {
     $("msg").textContent = "Init failed: " + e.message;
   }
   refresh(); setInterval(refresh, 2000);
+}
+
+function updateScenarioNote(active) {
+  const chosen = $("scenario").value;
+  $("scenarioNote").textContent = chosen === active
+    ? `Currently deployed: ${active}. This run will use that allocation scenario.`
+    : `Currently deployed: ${active}. Deploy ${chosen} with scripts/deploy.ps1 before submitting.`;
 }
 
 async function generate() {
@@ -107,7 +131,11 @@ async function submitJob() {
     return;
   }
   try {
-    const j = await post("/jobs", {type: $("type").value, params: {chunk_size: parseInt($("chunk").value, 10)}});
+    const j = await post("/jobs", {
+      type: $("type").value,
+      scenario: $("scenario").value,
+      params: {chunk_size: parseInt($("chunk").value, 10)}
+    });
     selected = j.id;
     await refresh();
   } catch (e) {
@@ -124,12 +152,13 @@ async function refresh() {
     $("dataset").textContent = `${Number(ds.rows).toLocaleString()} rows in PostgreSQL`;
     const jobs = await api("/jobs");
     $("jobs").innerHTML = jobs.map(j => `<tr class="job" onclick="selected=${j.id};refresh()">
-      <td>${j.id}</td><td>${j.type}</td><td class="${j.status}">${j.status}</td>
+      <td>${j.id}</td><td>${j.type}</td><td>${j.scenario || "(unrecorded)"}</td><td class="${j.status}">${j.status}</td>
       <td>${bar(j.done, j.tasks)}</td><td>${j.elapsed_s == null ? "-" : (+j.elapsed_s).toFixed(1) + " s"}</td></tr>`).join("");
     if (selected) {
       const j = await api("/jobs/" + selected);
       $("detail").hidden = false; $("did").textContent = `#${j.id} (${j.type}) - ${j.status}` +
-        (j.failing_stage ? ` (failed at ${j.failing_stage})` : "");
+        (j.failing_stage ? ` (failed at ${j.failing_stage})` : "") +
+        ` — ${j.params?.scenario || "scenario not recorded"}`;
       $("stages").innerHTML = (j.stages || []).map(s => `<tr>
         <td>${s.stage}</td><td class="${s.status}">${s.status}</td>
         <td>${bar(s.completed_tasks, s.total_tasks)}</td>

@@ -9,6 +9,10 @@ param(
     [hashtable]$ReplicaCounts = @{},
     [string]$ApiUrl = "http://localhost:30080",
     [string]$Results = "results",
+    [string]$DatabaseHost = "postgres",
+    [string]$DatabaseName = "dbp",
+    [string]$ComputeNode,
+    [string]$WslDistro,
     [string]$KubeConfig = $env:KUBECONFIG,
     [int]$ReadyTimeoutSeconds = 300
 )
@@ -38,10 +42,29 @@ function Invoke-Kubectl([string[]]$Arguments) {
     & $kubectl @kubectlPrefix @Arguments
     if ($LASTEXITCODE -ne 0) { throw "kubectl failed ($LASTEXITCODE): $($Arguments -join ' ')" }
 }
+function Set-ComputeTaint([bool]$Enabled) {
+    if (-not $ComputeNode) {
+        if ($Enabled) { throw "-ComputeNode is required when running scenario-3-policies" }
+        return
+    }
+    if ($Enabled) {
+        Invoke-Kubectl @("label", "node", $ComputeNode, "dbp/compute=true", "--overwrite")
+        Invoke-Kubectl @("taint", "node", $ComputeNode, "dedicated=compute:NoSchedule", "--overwrite")
+    } else {
+        # kubectl returns nonzero when the taint was already absent.
+        & $kubectl @kubectlPrefix "taint" "node" $ComputeNode "dedicated=compute:NoSchedule-" *> $null
+    }
+}
 function Reset-Database {
-    Invoke-Kubectl @("-n", "dbp", "exec", "statefulset/postgres", "-c", "postgres", "--",
-        "psql", "-U", "dbp", "-d", "dbp", "-v", "ON_ERROR_STOP=1", "-c",
+    $arguments = @("-n", "dbp", "exec", "statefulset/$DatabaseHost", "-c", "postgres", "--",
+        "psql", "-U", "dbp", "-d", $DatabaseName, "-v", "ON_ERROR_STOP=1", "-c",
         "TRUNCATE TABLE records, jobs RESTART IDENTITY CASCADE;")
+    if ($WslDistro) {
+        & wsl.exe -d $WslDistro -u root -- /usr/local/bin/k3s kubectl @arguments
+        if ($LASTEXITCODE -ne 0) { throw "Database reset failed via WSL ($LASTEXITCODE)" }
+    } else {
+        Invoke-Kubectl $arguments
+    }
 }
 function Invoke-Workload([int]$RowCount, [string]$Scenario, [string]$MetricsFile, [string]$Baseline) {
     $workArgs = @((Join-Path $PSScriptRoot "run-workload.py"), "--api-url", $ApiUrl,
@@ -54,31 +77,42 @@ function Invoke-Workload([int]$RowCount, [string]$Scenario, [string]$MetricsFile
     if ($LASTEXITCODE -ne 0) { throw "Workload failed for $Scenario (exit $LASTEXITCODE)" }
 }
 
-foreach ($scenario in $Scenarios) {
-    Write-Host "`n=== Deploying $scenario ===" -ForegroundColor Cyan
-    $deployArgs = @("-Scenario", $scenario, "-Image", $Image, "-ReplicaCounts", $ReplicaCounts,
-        "-KubeConfig", $KubeConfig)
-    & (Join-Path $PSScriptRoot "deploy.ps1") @deployArgs
-    if ($LASTEXITCODE -ne 0) { throw "Deployment failed for $scenario" }
-    Invoke-Kubectl @("-n", "dbp", "wait", "--for=condition=Ready", "pods", "--all",
-        "--timeout=$($ReadyTimeoutSeconds)s")
+try {
+    foreach ($scenario in $Scenarios) {
+        Set-ComputeTaint ($scenario -eq "scenario-3-policies")
+        Write-Host "`n=== Deploying $scenario ===" -ForegroundColor Cyan
+        $deployArgs = @{
+            Scenario = $scenario
+            Image = $Image
+            ReplicaCounts = $ReplicaCounts
+            KubeConfig = $KubeConfig
+            DatabaseHost = $DatabaseHost
+            DatabaseName = $DatabaseName
+        }
+        & (Join-Path $PSScriptRoot "deploy.ps1") @deployArgs
+        if ($LASTEXITCODE -ne 0) { throw "Deployment failed for $scenario" }
+        Invoke-Kubectl @("-n", "dbp", "wait", "--for=condition=Ready", "pods", "--all",
+            "--timeout=$($ReadyTimeoutSeconds)s")
 
-    $scenarioPath = Join-Path $resultsPath $scenario
-    New-Item -ItemType Directory -Force -Path $scenarioPath | Out-Null
-    for ($run = 1; $run -le $Repeats; $run++) {
-        Write-Host "--- $scenario repeat $run/$Repeats ---" -ForegroundColor Yellow
+        $scenarioPath = Join-Path $resultsPath $scenario
+        New-Item -ItemType Directory -Force -Path $scenarioPath | Out-Null
         Reset-Database
         $warmupRows = [Math]::Min($Rows, 1000)
         Invoke-Workload $warmupRows $scenario $null $null
-        # Remove warm-up jobs and outputs so each measured run starts clean.
+        # Remove warm-up data so the first measurement starts clean.
         Reset-Database
-
-        $csvPath = Join-Path $scenarioPath "run-$run.csv"
-        $baseline = $null
-        if ($scenario -ne "scenario-1-none") {
-            $baseline = Join-Path (Join-Path $resultsPath "scenario-1-none") "run-1.csv"
+        for ($run = 1; $run -le $Repeats; $run++) {
+            Write-Host "--- $scenario repeat $run/$Repeats ---" -ForegroundColor Yellow
+            Reset-Database
+            $csvPath = Join-Path $scenarioPath "run-$run.csv"
+            $baseline = $null
+            if ($scenario -ne "scenario-1-none") {
+                $baseline = Join-Path (Join-Path $resultsPath "scenario-1-none") "run-1.csv"
+            }
+            Invoke-Workload $Rows $scenario $csvPath $baseline
         }
-        Invoke-Workload $Rows $scenario $csvPath $baseline
     }
+} finally {
+    Set-ComputeTaint $false
 }
 Write-Host "Experiment runs written beneath $resultsPath" -ForegroundColor Green

@@ -19,12 +19,18 @@ def request_json(url, method="GET", body=None):
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={"Content-Type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as response:
-            return json.loads(response.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"{method} {url} returned {exc.code}: {detail}") from exc
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            if exc.code not in {502, 503, 504} or attempt == 5:
+                raise RuntimeError(f"{method} {url} returned {exc.code}: {detail}") from exc
+        except urllib.error.URLError:
+            if attempt == 5:
+                raise
+        time.sleep(min(2 * (attempt + 1), 10))
 
 
 def parse_replica(value):
@@ -75,7 +81,11 @@ def main():
     parser.add_argument("--metrics-output", help="also collect Kubernetes metrics to this CSV")
     parser.add_argument("--metrics-interval-seconds", type=int, choices=(5, 10), default=5)
     parser.add_argument("--baseline-csv", help="scenario-1 CSV used by the CPU-limit duration proxy")
-    parser.add_argument("--scenario", default="scenario-1-none")
+    parser.add_argument("--scenario", choices=(
+        "scenario-1-none", "scenario-2-resources", "scenario-3-policies",
+        "scenario-3a-spread", "scenario-3b-plus-anti-affinity",
+        "scenario-3c-plus-affinity", "scenario-3d-plus-taint", "single-node",
+    ), default="scenario-1-none")
     parser.add_argument("--timeout-seconds", type=int, default=1800)
     parser.add_argument("--poll-seconds", type=float, default=2)
     args = parser.parse_args()
@@ -83,6 +93,16 @@ def main():
         parser.error("rows must be positive, chunk-size 1000..5000000, partitions 1..256")
 
     base = args.api_url.rstrip("/")
+    try:
+        active = request_json(f"{base}/api/scenario").get("scenario")
+    except RuntimeError as exc:
+        # Older deployed images predate scenario metadata; the experiment CLI still tags its CSV.
+        if "returned 404:" not in str(exc):
+            raise
+        active = None
+    if active and active != args.scenario:
+        raise RuntimeError(f"selected {args.scenario}, but {active} is deployed; dataset was not changed")
+
     for stage, count in args.replica:
         kubectl = args.kubectl_bin or "kubectl"
         result = subprocess.run([kubectl, "-n", "dbp", "scale", f"deployment/{stage}",
@@ -95,6 +115,7 @@ def main():
         raise SystemExit(f"dataset setup did not complete: {dataset}")
     created = request_json(f"{base}/api/jobs", "POST", {
         "type": "full_pipeline",
+        "scenario": args.scenario,
         "params": {"chunk_size": args.chunk_size, "partitions": args.partitions},
     })
     job_id = int(created["id"])
@@ -135,7 +156,8 @@ def main():
         result_path = Path(args.result_json).resolve()
         result_path.parent.mkdir(parents=True, exist_ok=True)
         result_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
-    print(json.dumps(result, indent=2))
+    console_result = {key: value for key, value in result.items() if key != "result"}
+    print(json.dumps(console_result, indent=2))
     if metrics_process:
         metrics_exit = metrics_process.wait(timeout=max(60, args.timeout_seconds))
         if metrics_exit:

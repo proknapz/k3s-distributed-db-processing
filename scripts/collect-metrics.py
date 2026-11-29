@@ -106,11 +106,25 @@ def memory_bytes(quantity):
 
 def top_map(text, memory=False):
     results = {}
-    for line in text.splitlines():
+    lines = text.splitlines()
+    header = next((line.split() for line in lines
+                   if line.split() and line.split()[0].upper() in {"NAME", "POD"}), None)
+    if header:
+        cpu_index = next((i for i, column in enumerate(header)
+                          if column.upper().startswith("CPU(") and "%" not in column), 1)
+        memory_index = next((i for i, column in enumerate(header)
+                             if column.upper().startswith("MEMORY(") and "%" not in column), 2)
+    else:
+        first_row = next((line.split() for line in lines if line.split()), [])
+        cpu_index = 1
+        memory_index = 3 if len(first_row) >= 5 else 2
+    for line in lines:
         columns = line.split()
-        if len(columns) < 3:
+        if not columns or columns[0].upper() in {"NAME", "POD"}:
             continue
-        name, cpu, memory_value = columns[:3]
+        if len(columns) <= max(cpu_index, memory_index):
+            continue
+        name, cpu, memory_value = columns[0], columns[cpu_index], columns[memory_index]
         results[name] = {"cpu": cpu_millicores(cpu), "memory": memory_bytes(memory_value)}
     return results
 
@@ -462,6 +476,8 @@ def main():
                                     restarts=info["restarts"], oomkills=info["oomkills"],
                                     evictions=info["evictions"], placement_match=info["match"]))
 
+    pod_nodes = {name: info["pod"].get("spec", {}).get("nodeName")
+                 for name, info in pod_summaries.items()}
     for name, counts in events_by_pod.items():
         if name in pod_summaries:
             continue
@@ -475,7 +491,8 @@ def main():
         for pod_name, usage in snapshot["pod_top"].items():
             output_rows.append(make_row("pod_sample", scenario=args.scenario, job_id=job_id,
                                         stage=stage_lookup.get(pod_name, "unknown"), pod=pod_name,
-                                        sample_time=sample_time, cpu_millicores=usage["cpu"],
+                                        node=pod_nodes.get(pod_name), sample_time=sample_time,
+                                        cpu_millicores=usage["cpu"],
                                         memory_bytes=usage["memory"]))
         for node_name, usage in snapshot["node_top"].items():
             output_rows.append(make_row("node_sample", scenario=args.scenario, job_id=job_id,

@@ -1,0 +1,93 @@
+# REVIEW ONLY: generated from scenario-1 samples; not applied automatically.
+# Starting heuristic: CPU request=median, CPU limit=1.75x p95;
+# memory request=p95, memory limit=1.35x maximum observed, rounded upward.
+# Samples are joined to each stage's DB started_at/finished_at window.
+source_csvs:
+  - results/scenario-1-none/run-1.csv
+  - results/scenario-1-none/run-2.csv
+  - results/scenario-1-none/run-3.csv
+stages:
+  anomaly:
+    measured:
+      cpu_median: 16.0m
+      cpu_p95: 28.9m
+      memory_p95: 11Mi
+      memory_max: 11Mi
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+    reason: Review heuristic only; confirm against repeat runs before applying.
+  clean:
+    measured:
+      cpu_median: 2.0m
+      cpu_p95: 2.0m
+      memory_p95: 11Mi
+      memory_max: 11Mi
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+    reason: Review heuristic only; confirm against repeat runs before applying.
+  dedupe:
+    measured:
+      cpu_median: 1.0m
+      cpu_p95: 2.0m
+      memory_p95: 11Mi
+      memory_max: 11Mi
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+    reason: Review heuristic only; confirm against repeat runs before applying.
+  sort:
+    measured:
+      cpu_median: 1.0m
+      cpu_p95: 2.6m
+      memory_p95: 18Mi
+      memory_max: 19Mi
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+    reason: Review heuristic only; confirm against repeat runs before applying.
+  stats:
+    measured:
+      cpu_median: 1.0m
+      cpu_p95: 1.0m
+      memory_p95: 12Mi
+      memory_max: 12Mi
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+    reason: Review heuristic only; confirm against repeat runs before applying.
+  validate:
+    measured:
+      cpu_median: 1.0m
+      cpu_p95: 2.0m
+      memory_p95: 11Mi
+      memory_max: 11Mi
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+    reason: Review heuristic only; confirm against repeat runs before applying.

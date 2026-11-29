@@ -15,34 +15,40 @@
 
 ## Resource settings before measurement
 
-Scenario 2 and 3 use these initial settings. Stage workers inherit the old generic worker's
-requests and limits as a placeholder. Replace them after scenario 1 measurements in Step 7, after
-review of `results/derived-resources.yaml`.
+Scenario 2 and 3 use the measured worker settings below where scenario 1 produced in-window
+samples. `report` and `join` retain the initial placeholder because their stages were too short to
+produce usable 5-second samples. API, PostgreSQL, and Redis settings remain initial values.
 
 | Service | Replicas | CPU request | Memory request | CPU limit | Memory limit | Reason |
 |---|---:|---:|---:|---:|---:|---|
 | API | 1 | 100m | 128Mi | 500m | 512Mi | Preserve existing API allocation. |
 | PostgreSQL | 1 | 500m | 512Mi | 2 | 1536Mi | Preserve existing database allocation. |
 | Redis | 1 | 100m | 128Mi | 500m | 256Mi | Small initial allocation for transient notifications; not measured. |
-| validate | 1 | 500m | 256Mi | 1 | 1Gi | Generic-worker placeholder; TODO replace with Step 7 measurements. |
-| clean | 1 | 500m | 256Mi | 1 | 1Gi | Generic-worker placeholder; TODO replace with Step 7 measurements. |
-| dedupe | 1 | 500m | 256Mi | 1 | 1Gi | Generic-worker placeholder; TODO replace with Step 7 measurements. |
-| stats | 1 | 500m | 256Mi | 1 | 1Gi | Generic-worker placeholder; TODO replace with Step 7 measurements. |
-| anomaly | 1 | 500m | 256Mi | 1 | 1Gi | Generic-worker placeholder; TODO replace with Step 7 measurements. |
-| sort | 1 | 500m | 256Mi | 1 | 1Gi | Generic-worker placeholder; TODO replace with Step 7 measurements. |
-| report | 1 | 500m | 256Mi | 1 | 1Gi | Generic-worker placeholder; TODO replace with Step 7 measurements. |
-| join | 1 | 500m | 256Mi | 1 | 1Gi | Preserved legacy operation; generic-worker placeholder. |
+| validate | 1 | 50m | 64Mi | 100m | 128Mi | Scenario 1 median/p95/max: 1m/2m/11Mi; rounded by the documented heuristic. |
+| clean | 1 | 50m | 64Mi | 100m | 128Mi | Scenario 1 median/p95/max: 2m/2m/11Mi; rounded by the documented heuristic. |
+| dedupe | 1 | 50m | 64Mi | 100m | 128Mi | Scenario 1 median/p95/max: 1m/2m/11Mi; rounded by the documented heuristic. |
+| stats | 1 | 50m | 64Mi | 100m | 128Mi | Scenario 1 median/p95/max: 1m/1m/12Mi; rounded by the documented heuristic. |
+| anomaly | 1 | 50m | 64Mi | 100m | 128Mi | Scenario 1 median/p95/max: 16m/28.9m/11Mi; rounded by the documented heuristic. |
+| sort | 1 | 50m | 64Mi | 100m | 128Mi | Scenario 1 median/p95/max: 1m/2.6m/19Mi; rounded by the documented heuristic. |
+| report | 1 | 500m | 256Mi | 1 | 1Gi | No usable in-window samples at the 5-second sampling interval; retain placeholder. |
+| join | 1 | 500m | 256Mi | 1 | 1Gi | No usable in-window samples at the 5-second sampling interval; retain placeholder. |
 
-No per-stage resource differences are introduced before measurements. Scenario 1 intentionally
-omits CPU and memory resources; the values above are applied only in resource-enabled overlays.
-Suggested values derived from real scenario 1 runs will be recorded here after review and will not
-be applied automatically.
+Scenario 1 intentionally omits CPU and memory resources; the values above are applied only in
+resource-enabled overlays. The measured worker heuristic was reviewed and applied to six stages.
+The API, PostgreSQL, Redis, and two unsampled stages keep their documented initial values.
 
 ### Measured resource derivation
 
-| Stage | Measured median / p95 / max | Chosen request / limit | Reason |
+| Stage | CPU median / p95; memory p95 / max | Chosen request / limit | Reason |
 |---|---|---|---|
-| Pending scenario 1 measurements | — | — | Fill after `scripts/derive-resources.py`; review before applying. |
+| validate | 1m / 2m / 11Mi | 50m / 64Mi; 100m / 128Mi | Rounded heuristic from three repeats. |
+| clean | 2m / 2m / 11Mi | 50m / 64Mi; 100m / 128Mi | Rounded heuristic from three repeats. |
+| dedupe | 1m / 2m / 11Mi | 50m / 64Mi; 100m / 128Mi | Rounded heuristic from three repeats. |
+| stats | 1m / 1m / 12Mi | 50m / 64Mi; 100m / 128Mi | Rounded heuristic from three repeats. |
+| anomaly | 16m / 28.9m / 11Mi | 50m / 64Mi; 100m / 128Mi | Rounded heuristic from three repeats. |
+| sort | 1m / 2.6m / 19Mi | 50m / 64Mi; 100m / 128Mi | Rounded heuristic from three repeats. |
+| report | no in-window samples | unchanged placeholder | Stage was shorter than the sample interval. |
+| join | no in-window samples | unchanged placeholder | Stage was shorter than the sample interval. |
 
 The derivation tool joins each stage's pod `kubectl top` samples to the stage's database
 `started_at`/`finished_at` window. Its documented starting heuristic is CPU request approximately

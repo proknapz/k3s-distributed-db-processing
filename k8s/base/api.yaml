@@ -24,6 +24,8 @@ spec:
             - configMapRef:
                 name: app-config
           env:
+            - name: DBP_SCENARIO
+              value: scenario-3-policies
             - name: PGUSER
               valueFrom:
                 secretKeyRef:
