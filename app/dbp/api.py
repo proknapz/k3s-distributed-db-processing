@@ -39,7 +39,8 @@ class JobRequest(BaseModel):
     scenario: Literal[
         "scenario-1-none", "scenario-2-resources", "scenario-3-policies",
         "scenario-3a-spread", "scenario-3b-plus-anti-affinity",
-        "scenario-3c-plus-affinity", "scenario-3d-plus-taint", "single-node",
+        "scenario-3c-plus-affinity", "scenario-3d-plus-taint",
+        "distributed-workers", "single-node",
     ] | None = None
     params: dict = Field(default_factory=dict)
 

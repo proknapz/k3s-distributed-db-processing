@@ -84,6 +84,7 @@ async function init() {
       "scenario-3b-plus-anti-affinity": "Spread plus pod anti-affinity",
       "scenario-3c-plus-affinity": "Anti-affinity plus pod and node affinity",
       "scenario-3d-plus-taint": "All policies plus compute-node taint",
+      "distributed-workers": "Two replicas per stage, spread across labeled workers",
       "single-node": "Pin the workflow to the database node"
     };
     $("scenario").innerHTML = Object.entries(choices).map(([k, v]) => `<option value="${k}">${k} — ${v}</option>`).join("");

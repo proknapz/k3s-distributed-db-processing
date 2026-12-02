@@ -153,6 +153,22 @@ For the stepwise policy experiments use `scenario-3a-spread`, `scenario-3b-plus-
 node labeled `dbp/db=true` for sizing experiments. The deploy script does not label or taint nodes;
 see [docs/MANUAL-STEPS.md](docs/MANUAL-STEPS.md) for commands you run yourself.
 
+For a workload that must run across the two intended workers, label only those nodes and deploy
+the `distributed-workers` overlay:
+
+```bash
+sudo k3s kubectl label node k3s-node laptop-r10q787a dbp/pipeline-worker=true --overwrite
+```
+
+```powershell
+.\scripts\deploy.ps1 -Scenario distributed-workers -Image ghcr.io/<you>/<repo>/dbp-platform:<40-char-commit-sha>
+```
+
+This overlay runs two replicas of each stage, requires the `dbp/pipeline-worker=true` label, and
+spreads replicas across worker hostnames. It tolerates the compute taint on `k3s-node`. For a job
+with enough partitions, both nodes can claim tasks for the same stage; single reduce tasks still run
+on one worker. The job detail page reports actual task claims by node.
+
 The deploy script creates the `postgres-credentials` secret once, applies the selected overlay,
 and waits for PostgreSQL, API, Redis, and every stage Deployment. Re-running it keeps the database
 password and updates the image and resources. A commit-SHA image tag is required; `latest` is not used.
