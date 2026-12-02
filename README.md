@@ -165,9 +165,11 @@ sudo k3s kubectl label node k3s-node laptop-r10q787a dbp/pipeline-worker=true --
 ```
 
 This overlay runs two replicas of each stage, requires the `dbp/pipeline-worker=true` label, and
-spreads replicas across worker hostnames. It tolerates the compute taint on `k3s-node`. For a job
-with enough partitions, both nodes can claim tasks for the same stage; single reduce tasks still run
-on one worker. The job detail page reports actual task claims by node.
+uses hard pod anti-affinity plus topology spread to place one replica of each stage on each worker.
+It tolerates the compute taint on `k3s-node`. A worker being offline or short on resources can leave
+a replica Pending rather than concentrating both replicas on one node. For a job with enough
+partitions, both nodes can claim tasks for the same stage; single reduce tasks still run on one
+worker. The job detail page reports actual task claims by node.
 
 The deploy script creates the `postgres-credentials` secret once, applies the selected overlay,
 and waits for PostgreSQL, API, Redis, and every stage Deployment. Re-running it keeps the database

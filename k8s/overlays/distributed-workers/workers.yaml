@@ -4,6 +4,11 @@ metadata:
   name: validate
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   template:
     spec:
       affinity:
@@ -14,6 +19,11 @@ spec:
                   - key: dbp/pipeline-worker
                     operator: In
                     values: ["true"]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: dbp, dbp/stage: validate}
+              topologyKey: kubernetes.io/hostname
       tolerations:
         - key: dedicated
           operator: Equal
@@ -32,6 +42,11 @@ metadata:
   name: clean
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   template:
     spec:
       affinity:
@@ -42,6 +57,11 @@ spec:
                   - key: dbp/pipeline-worker
                     operator: In
                     values: ["true"]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: dbp, dbp/stage: clean}
+              topologyKey: kubernetes.io/hostname
       tolerations:
         - key: dedicated
           operator: Equal
@@ -60,6 +80,11 @@ metadata:
   name: dedupe
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   template:
     spec:
       affinity:
@@ -70,6 +95,11 @@ spec:
                   - key: dbp/pipeline-worker
                     operator: In
                     values: ["true"]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: dbp, dbp/stage: dedupe}
+              topologyKey: kubernetes.io/hostname
       tolerations:
         - key: dedicated
           operator: Equal
@@ -88,6 +118,11 @@ metadata:
   name: stats
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   template:
     spec:
       affinity:
@@ -98,6 +133,11 @@ spec:
                   - key: dbp/pipeline-worker
                     operator: In
                     values: ["true"]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: dbp, dbp/stage: stats}
+              topologyKey: kubernetes.io/hostname
       tolerations:
         - key: dedicated
           operator: Equal
@@ -116,6 +156,11 @@ metadata:
   name: anomaly
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   template:
     spec:
       affinity:
@@ -126,6 +171,11 @@ spec:
                   - key: dbp/pipeline-worker
                     operator: In
                     values: ["true"]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: dbp, dbp/stage: anomaly}
+              topologyKey: kubernetes.io/hostname
       tolerations:
         - key: dedicated
           operator: Equal
@@ -144,6 +194,11 @@ metadata:
   name: sort
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   template:
     spec:
       affinity:
@@ -154,6 +209,11 @@ spec:
                   - key: dbp/pipeline-worker
                     operator: In
                     values: ["true"]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: dbp, dbp/stage: sort}
+              topologyKey: kubernetes.io/hostname
       tolerations:
         - key: dedicated
           operator: Equal
@@ -172,6 +232,11 @@ metadata:
   name: report
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   template:
     spec:
       affinity:
@@ -182,6 +247,11 @@ spec:
                   - key: dbp/pipeline-worker
                     operator: In
                     values: ["true"]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: dbp, dbp/stage: report}
+              topologyKey: kubernetes.io/hostname
       tolerations:
         - key: dedicated
           operator: Equal
@@ -200,6 +270,11 @@ metadata:
   name: join
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
   template:
     spec:
       affinity:
@@ -210,6 +285,11 @@ spec:
                   - key: dbp/pipeline-worker
                     operator: In
                     values: ["true"]
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: {app: dbp, dbp/stage: join}
+              topologyKey: kubernetes.io/hostname
       tolerations:
         - key: dedicated
           operator: Equal
